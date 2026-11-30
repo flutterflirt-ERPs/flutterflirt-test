@@ -226,17 +226,9 @@ export default function OurProductContent() {
       return;
     }
 
-    // Instant UX: Immediately switch to OTP step so the user isn't stuck waiting for the SMTP roundtrip
-    setStep("otp");
-    setOtpDigits(["", "", "", "", "", ""]);
-    setFeedbackMsg(null);
-    setResendCooldown(45);
-    setTimeout(() => {
-      otpInputRefs.current[0]?.focus();
-    }, 100);
-
     try {
       setIsSendingOtp(true);
+      setFeedbackMsg(null);
       const res = await fetch(`${API_URL}/api/demo-requests/send-otp`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -249,9 +241,19 @@ export default function OurProductContent() {
 
       const data = await res.json();
       if (!res.ok) {
-        // If error (e.g. invalid email format or demo already claimed), inform the user cleanly
-        setFeedbackMsg({ type: "error", text: data.message || "Failed to send verification code." });
+        // If backend fails (e.g. SMTP issue or invalid email), show error on the form and DO NOT switch to OTP view
+        setFeedbackMsg({ type: "error", text: data.message || "Failed to send verification code. Please check your email address." });
+        return;
       }
+
+      // Smooth animated transition to OTP screen with 1 second delay to allow smooth UX adjustment
+      setStep("otp");
+      setOtpDigits(["", "", "", "", "", ""]);
+      setFeedbackMsg(null);
+      setResendCooldown(45);
+      setTimeout(() => {
+        otpInputRefs.current[0]?.focus();
+      }, 500);
     } catch {
       setFeedbackMsg({ type: "error", text: "Network connection error. Please try again." });
     } finally {
@@ -677,8 +679,16 @@ export default function OurProductContent() {
       {demoModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
           <div className="bg-white rounded-[28px] max-w-lg w-full shadow-2xl border border-slate-100 relative max-h-[92vh] overflow-hidden flex flex-col animate-in fade-in zoom-in-95">
-            {demoSuccess ? (
-              <div className="flex flex-col h-full overflow-y-auto">
+            <AnimatePresence mode="wait">
+              {demoSuccess ? (
+                <motion.div
+                  key="demo-success-screen"
+                  initial={{ opacity: 0, y: 15 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -15 }}
+                  transition={{ duration: 0.4, ease: "easeOut" }}
+                  className="flex flex-col h-full overflow-y-auto"
+                >
                 {/* Header Strip with Flutterflirt Cloud Logo & Close Button */}
                 <div className="px-6 py-4.5 border-b border-slate-100 flex items-center justify-between bg-white shrink-0">
                   <div className="flex items-center gap-2.5">
@@ -802,10 +812,17 @@ export default function OurProductContent() {
                     </button>
                   </div>
                 </div>
-              </div>
+              </motion.div>
             ) : step === "otp" ? (
               /* OTP VERIFICATION STEP */
-              <div className="p-6 sm:p-8 overflow-y-auto">
+              <motion.div
+                key="otp-step-screen"
+                initial={{ opacity: 0, x: 20 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: -20 }}
+                transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+                className="p-6 sm:p-8 overflow-y-auto"
+              >
                 <button
                   onClick={() => setDemoModalOpen(false)}
                   className="absolute top-5 right-5 p-2 rounded-full text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors"
@@ -929,9 +946,16 @@ export default function OurProductContent() {
                     </div>
                   </div>
                 </form>
-              </div>
+              </motion.div>
             ) : (
-              <div className="p-6 sm:p-8 overflow-y-auto">
+              <motion.div
+                key="form-step-screen"
+                initial={{ opacity: 0, x: -20 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: 20 }}
+                transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+                className="p-6 sm:p-8 overflow-y-auto"
+              >
                 <button
                   onClick={() => setDemoModalOpen(false)}
                   className="absolute top-5 right-5 p-2 rounded-full text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors"
@@ -1076,8 +1100,9 @@ export default function OurProductContent() {
                     </p>
                   </div>
                 </form>
-              </div>
+              </motion.div>
             )}
+            </AnimatePresence>
           </div>
         </div>
       )}
