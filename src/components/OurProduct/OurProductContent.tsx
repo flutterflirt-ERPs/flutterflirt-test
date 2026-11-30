@@ -26,6 +26,7 @@ import {
   Info,
   Link2
 } from "lucide-react";
+import { motion, AnimatePresence } from "motion/react";
 
 interface Product {
   id: string;
@@ -55,7 +56,7 @@ function SimpleProductCard({
   const accent = product.accentColor || "#2563eb";
 
   return (
-    <div className="flex flex-col justify-between rounded-2xl border border-slate-200 hover:border-slate-300 bg-white p-5 shadow-xs transition-colors duration-200">
+    <div className="flex flex-col justify-between rounded-2xl border border-slate-200 hover:border-slate-300 bg-white p-5 shadow-xs transition-all duration-200 h-full hover:shadow-md">
       <div>
         {/* Top Row: Badge only */}
         <div className="flex items-center justify-between gap-3 mb-3">
@@ -141,6 +142,17 @@ export default function OurProductContent() {
   // Request Demo Modal State
   const [demoModalOpen, setDemoModalOpen] = useState(false);
   const [selectedProductForDemo, setSelectedProductForDemo] = useState<Product | null>(null);
+
+  // Lock background body scroll when any modal is open to prevent scroll jitter/stutter
+  useEffect(() => {
+    if (detailsProduct || demoModalOpen) {
+      const originalOverflow = document.body.style.overflow;
+      document.body.style.overflow = "hidden";
+      return () => {
+        document.body.style.overflow = originalOverflow;
+      };
+    }
+  }, [detailsProduct, demoModalOpen]);
   const [formData, setFormData] = useState({
     fullName: "",
     workEmail: "",
@@ -159,6 +171,10 @@ export default function OurProductContent() {
   const otpInputRefs = useRef<(HTMLInputElement | null)[]>([]);
   const [isSendingOtp, setIsSendingOtp] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
+
+  // Progress Tracker State for UX enhancement
+  const [provisionProgress, setProvisionProgress] = useState(0);
+  const [provisionStatusText, setProvisionStatusText] = useState("Verifying security code...");
 
   useEffect(() => {
     let timer: NodeJS.Timeout;
@@ -199,6 +215,7 @@ export default function OurProductContent() {
     setFeedbackMsg(null);
     setStep("form");
     setOtpDigits(["", "", "", "", "", ""]);
+    setProvisionProgress(0);
     setDemoModalOpen(true);
   };
 
@@ -209,9 +226,17 @@ export default function OurProductContent() {
       return;
     }
 
+    // Instant UX: Immediately switch to OTP step so the user isn't stuck waiting for the SMTP roundtrip
+    setStep("otp");
+    setOtpDigits(["", "", "", "", "", ""]);
+    setFeedbackMsg(null);
+    setResendCooldown(45);
+    setTimeout(() => {
+      otpInputRefs.current[0]?.focus();
+    }, 100);
+
     try {
       setIsSendingOtp(true);
-      setFeedbackMsg(null);
       const res = await fetch(`${API_URL}/api/demo-requests/send-otp`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -223,15 +248,8 @@ export default function OurProductContent() {
       });
 
       const data = await res.json();
-      if (res.ok) {
-        setStep("otp");
-        setOtpDigits(["", "", "", "", "", ""]);
-        setResendCooldown(45);
-        setFeedbackMsg(null);
-        setTimeout(() => {
-          otpInputRefs.current[0]?.focus();
-        }, 150);
-      } else {
+      if (!res.ok) {
+        // If error (e.g. invalid email format or demo already claimed), inform the user cleanly
         setFeedbackMsg({ type: "error", text: data.message || "Failed to send verification code." });
       }
     } catch {
@@ -293,6 +311,28 @@ export default function OurProductContent() {
     try {
       setSubmittingDemo(true);
       setFeedbackMsg(null);
+      setProvisionProgress(15);
+      setProvisionStatusText("Verifying security code...");
+
+      // Simulate a multi-stage realistic provisioning progress bar while backend handles Neon DB & email
+      const progressInterval = setInterval(() => {
+        setProvisionProgress((prev) => {
+          if (prev < 40) {
+            setProvisionStatusText("Provisioning isolated sandbox database...");
+            return prev + 12;
+          }
+          if (prev < 75) {
+            setProvisionStatusText("Configuring application credentials & schema...");
+            return prev + 8;
+          }
+          if (prev < 90) {
+            setProvisionStatusText("Dispatching credentials to your email...");
+            return prev + 3;
+          }
+          return prev;
+        });
+      }, 350);
+
       const res = await fetch(`${API_URL}/api/demo-requests`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -308,17 +348,26 @@ export default function OurProductContent() {
         }),
       });
 
+      clearInterval(progressInterval);
       const data = await res.json();
+
       if (res.ok) {
-        setDemoSuccess(true);
-        setFeedbackMsg(null);
+        setProvisionProgress(100);
+        setProvisionStatusText("Sandbox ready! Access generated.");
+        setTimeout(() => {
+          setDemoSuccess(true);
+          setSubmittingDemo(false);
+          setFeedbackMsg(null);
+        }, 500);
       } else {
+        setProvisionProgress(0);
+        setSubmittingDemo(false);
         setFeedbackMsg({ type: "error", text: data.message || "Verification failed. Please check your code." });
       }
     } catch {
-      setFeedbackMsg({ type: "error", text: "Network connection error. Please try again." });
-    } finally {
+      setProvisionProgress(0);
       setSubmittingDemo(false);
+      setFeedbackMsg({ type: "error", text: "Network connection error. Please try again." });
     }
   };
 
@@ -520,16 +569,25 @@ export default function OurProductContent() {
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
-            {paginatedProducts.map((product) => (
-              <SimpleProductCard
-                key={product.id}
-                product={product}
-                onOpenDetails={setDetailsProduct}
-                onOpenDemo={handleOpenDemoModal}
-              />
-            ))}
-          </div>
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={`${activeTab}-${searchQuery}-${validCurrentPage}`}
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.22, ease: "easeOut" }}
+              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6"
+            >
+              {paginatedProducts.map((product) => (
+                <SimpleProductCard
+                  key={product.id}
+                  product={product}
+                  onOpenDetails={setDetailsProduct}
+                  onOpenDemo={handleOpenDemoModal}
+                />
+              ))}
+            </motion.div>
+          </AnimatePresence>
         )}
 
         {/* ── PAGINATION CONTROLS ── */}
@@ -802,20 +860,51 @@ export default function OurProductContent() {
                   </div>
 
                   <div className="space-y-3">
-                    <button
-                      type="submit"
-                      disabled={submittingDemo || otpDigits.join("").trim().length !== 6}
-                      className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs tracking-wide shadow-xs active:scale-[0.98] transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
-                    >
+                    <AnimatePresence mode="wait">
                       {submittingDemo ? (
-                        <>
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                          <span>Verifying & Generating Demo...</span>
-                        </>
+                        <motion.div 
+                          key="progress-box"
+                          initial={{ opacity: 0, y: 10, scale: 0.98 }}
+                          animate={{ opacity: 1, y: 0, scale: 1 }}
+                          exit={{ opacity: 0, scale: 0.95 }}
+                          transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
+                          className="p-4 rounded-2xl bg-blue-50/70 border border-blue-100 space-y-2.5 shadow-2xs"
+                        >
+                          <div className="flex items-center justify-between text-xs font-semibold text-slate-700">
+                            <span className="flex items-center gap-1.5 text-blue-700">
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <span>{provisionStatusText}</span>
+                            </span>
+                            <span className="font-bold text-blue-600">{provisionProgress}%</span>
+                          </div>
+                          {/* Sleek Progress Bar Track with Smooth Spring Animation */}
+                          <div className="w-full h-2 rounded-full bg-blue-100/80 overflow-hidden relative">
+                            <motion.div 
+                              className="h-full bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-500 rounded-full"
+                              initial={{ width: "0%" }}
+                              animate={{ width: `${provisionProgress}%` }}
+                              transition={{ duration: 0.35, ease: "easeOut" }}
+                            />
+                          </div>
+                          <p className="text-[11px] text-slate-500 text-center">
+                            Please do not refresh. Your secure isolated database is being set up.
+                          </p>
+                        </motion.div>
                       ) : (
-                        <span>Verify & Access Demo</span>
+                        <motion.button
+                          key="submit-btn"
+                          type="submit"
+                          initial={{ opacity: 0, y: 6 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0 }}
+                          transition={{ duration: 0.2 }}
+                          disabled={otpDigits.join("").trim().length !== 6}
+                          className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs tracking-wide shadow-xs active:scale-[0.98] transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+                        >
+                          <span>Verify & Access Demo</span>
+                        </motion.button>
                       )}
-                    </button>
+                    </AnimatePresence>
 
                     <div className="flex items-center justify-between text-xs pt-1 px-1">
                       <button
@@ -993,131 +1082,194 @@ export default function OurProductContent() {
         </div>
       )}
 
-      {/* ── 6. COMPREHENSIVE PRODUCT DETAILS MODAL (Focused, Clean & Beautiful) ── */}
+      {/* ── 6. COMPREHENSIVE PRODUCT DETAILS MODAL (Spacious, Complete & Minimalist Modern) ── */}
       {detailsProduct && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="bg-white rounded-3xl max-w-2xl w-full p-6 sm:p-8 shadow-2xl border border-slate-100 relative max-h-[90vh] overflow-y-auto animate-in fade-in zoom-in-95">
+        <div 
+          className="fixed inset-0 z-50 flex items-center justify-center p-3.5 sm:p-6 bg-slate-950/65 backdrop-blur-md transition-all duration-300"
+          onClick={() => setDetailsProduct(null)}
+        >
+          {/* Relative Container to hold both the modal box and the external floating X button */}
+          <div className="relative max-w-2xl w-full" onClick={(e) => e.stopPropagation()}>
+            {/* Floating Close Button outside the box (niche laya gaya modal ke top corner ke barabar) */}
             <button
               onClick={() => setDetailsProduct(null)}
-              className="absolute top-5 right-5 p-2 rounded-full text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
+              className="absolute -top-10 sm:top-3 right-1 sm:-right-12 z-20 w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-slate-900/70 hover:bg-slate-900 text-white/90 hover:text-white border border-white/20 shadow-xl backdrop-blur-md flex items-center justify-center transition-all duration-200 cursor-pointer active:scale-95"
+              title="Close modal (Esc)"
+              aria-label="Close"
             >
-              <X className="w-5 h-5" />
+              <X className="w-5 h-5 stroke-[2.5]" />
             </button>
 
-            {/* Header */}
-            <div className="flex items-start gap-3.5 mb-5 pr-8">
-              <div className="w-11 h-11 rounded-2xl bg-blue-50 border border-blue-100/80 flex items-center justify-center text-blue-600 shrink-0">
-                {React.createElement(detailsProduct.icon || Database, { className: "w-5 h-5" })}
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-blue-600">
+            <div 
+              className="bg-white rounded-[26px] sm:rounded-[30px] w-full shadow-[0_25px_70px_-15px_rgba(0,0,0,0.3)] border border-slate-100 relative max-h-[85vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-200"
+            >
+              {/* Top accent bar */}
+              <div 
+                className="h-1.5 w-full shrink-0" 
+                style={{ backgroundColor: detailsProduct.accentColor || "#2563eb" }} 
+              />
+
+              {/* Clean Header */}
+              <div className="px-6 sm:px-8 pt-5 pb-4 border-b border-slate-100 flex items-center gap-3.5 bg-white shrink-0">
+                <div 
+                  className="w-11 h-11 rounded-2xl flex items-center justify-center text-white shrink-0 shadow-xs"
+                  style={{ backgroundColor: detailsProduct.accentColor || "#2563eb" }}
+                >
+                  {React.createElement(detailsProduct.icon || Database, { className: "w-5 h-5" })}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <span 
+                    className="inline-block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mb-0.5"
+                  >
                     {detailsProduct.badge}
                   </span>
-                  {detailsProduct.demoDbUrl && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-medium">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                      Live Database Linked
-                    </span>
-                  )}
-                </div>
-                <h3 className="text-xl sm:text-2xl font-bold text-slate-950 tracking-tight mt-0.5">
-                  {detailsProduct.title}
-                </h3>
-              </div>
-            </div>
-
-            {/* Tagline callout */}
-            {detailsProduct.tagline && (
-              <div className="p-3.5 rounded-xl bg-blue-50/70 border border-blue-100 text-xs font-semibold text-blue-900 mb-5 leading-relaxed">
-                {detailsProduct.tagline}
-              </div>
-            )}
-
-            {/* Description */}
-            <div className="space-y-2 mb-6">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                Architecture & Functional Overview
-              </h4>
-              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                {detailsProduct.description}
-              </p>
-            </div>
-
-            {/* Key Features List */}
-            {detailsProduct.keyFeatures && detailsProduct.keyFeatures.length > 0 && (
-              <div className="space-y-2.5 mb-6 pt-4 border-t border-slate-100">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                  Key Capabilities & Modules Included
-                </h4>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                  {detailsProduct.keyFeatures.map((feat, idx) => {
-                    const titleText = typeof feat === "string" ? feat : (feat?.title || "");
-                    const descText = typeof feat === "object" ? feat?.desc : null;
-                    return (
-                      <div key={idx} className="flex items-start gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-100 text-slate-700">
-                        <Check className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
-                        <div>
-                          <span className="font-semibold">{titleText}</span>
-                          {descText && <p className="text-[11px] text-slate-500 mt-0.5">{descText}</p>}
-                        </div>
-                      </div>
-                    );
-                  })}
+                  <h3 
+                    className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight leading-snug truncate"
+                    style={{ fontFamily: "var(--font-geist), Georgia, serif" }}
+                  >
+                    {detailsProduct.title}
+                  </h3>
                 </div>
               </div>
-            )}
 
-            {/* Performance Metrics */}
-            {detailsProduct.metrics && detailsProduct.metrics.length > 0 && (
-              <div className="mb-6 pt-4 border-t border-slate-100">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2.5">
-                  Evaluated Benchmarks & Metrics
-                </h4>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                  {detailsProduct.metrics.map((m, idx) => (
-                    <div key={idx} className="bg-slate-50 border border-slate-100 rounded-2xl p-3 text-center">
-                      <p className="text-base font-extrabold text-slate-900">{m.value}</p>
-                      <p className="text-[11px] font-medium text-slate-500 mt-0.5">{m.label}</p>
+              {/* Clean Structured Content Body */}
+              <div 
+                className="px-6 sm:px-8 py-5 modal-scroll-container space-y-5"
+                style={{ scrollbarWidth: "thin", overscrollBehavior: "contain" }}
+              >
+                {/* Tagline Box */}
+                {detailsProduct.tagline && (
+                  <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/70">
+                    <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-1">
+                      Overview
+                    </p>
+                    <p className="text-xs sm:text-[13px] font-medium text-slate-800 leading-relaxed">
+                      {detailsProduct.tagline}
+                    </p>
+                  </div>
+                )}
+
+                {/* Architecture & Functional Description */}
+                {detailsProduct.description && (
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                      Architecture & Functional Overview
+                    </p>
+                    <p className="text-xs sm:text-sm text-slate-600 leading-relaxed font-normal whitespace-pre-line">
+                      {detailsProduct.description.replace(/\*\*/g, "").replace(/\*/g, "")}
+                    </p>
+                  </div>
+                )}
+
+                {/* Key Capabilities / Features Grid */}
+                {detailsProduct.keyFeatures && detailsProduct.keyFeatures.length > 0 && (
+                  <div className="space-y-2.5 pt-1">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                      Key Capabilities & Modules Included
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {detailsProduct.keyFeatures.map((feat, idx) => {
+                        const titleText = typeof feat === "string" ? feat : (feat?.title || "");
+                        const descText = typeof feat === "object" ? feat?.desc : null;
+                        return (
+                          <div 
+                            key={idx} 
+                            className="flex items-start gap-2.5 p-2.5 rounded-xl bg-white border border-slate-200/80 hover:border-blue-200 transition-colors shadow-2xs"
+                          >
+                            <div className="w-5 h-5 rounded-md bg-blue-50 text-blue-600 flex items-center justify-center shrink-0 mt-0.5">
+                              <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-slate-800 leading-snug">{titleText}</p>
+                              {descText && (
+                                <p className="text-[11px] text-slate-500 mt-0.5 leading-normal">{descText}</p>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
-                  ))}
+                  </div>
+                )}
+
+                {/* Evaluated Benchmarks & Metrics */}
+                {detailsProduct.metrics && detailsProduct.metrics.length > 0 && (
+                  <div className="space-y-2 pt-1">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                      Evaluated Benchmarks & Metrics
+                    </p>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                      {detailsProduct.metrics.map((m, idx) => (
+                        <div key={idx} className="p-3 rounded-2xl bg-slate-50 border border-slate-100 text-center">
+                          <p 
+                            className="text-base sm:text-lg font-extrabold text-slate-900 leading-none"
+                            style={{ fontFamily: "var(--font-geist), Georgia, serif" }}
+                          >
+                            {m.value}
+                          </p>
+                          <p className="text-[10px] sm:text-[11px] font-semibold text-slate-500 mt-1 truncate">
+                            {m.label}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Tags */}
+                {detailsProduct.previewTags && detailsProduct.previewTags.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mr-1">
+                      Tags:
+                    </span>
+                    {detailsProduct.previewTags.map((tag, idx) => (
+                      <span 
+                        key={idx} 
+                        className="px-2.5 py-0.5 rounded-lg bg-slate-100 text-slate-600 text-[11px] font-medium"
+                      >
+                        #{tag}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {/* Sandbox policy note */}
+                <div className="flex items-center gap-2.5 text-xs text-slate-600 bg-blue-50/70 border border-blue-100/80 rounded-2xl p-3">
+                  <Clock className="w-4 h-4 text-blue-600 shrink-0" />
+                  <span>
+                    <strong className="font-bold text-slate-800">Sandbox Access: </strong>
+                    Dedicated database created with 6 hours validity starting from your first login.
+                  </span>
                 </div>
               </div>
-            )}
 
-            {/* Tags */}
-            {detailsProduct.previewTags && detailsProduct.previewTags.length > 0 && (
-              <div className="mb-6 pt-4 border-t border-slate-100 flex flex-wrap gap-1.5">
-                {detailsProduct.previewTags.map((tag, idx) => (
-                  <span key={idx} className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-xs font-medium">
-                    #{tag}
-                  </span>
-                ))}
+              {/* Minimalist Action Footer */}
+              <div className="px-6 sm:px-8 py-3.5 border-t border-slate-100 bg-slate-50/70 flex items-center justify-between gap-3 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setDetailsProduct(null)}
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-slate-500 hover:text-slate-800 hover:bg-slate-200/50 transition cursor-pointer"
+                >
+                  Close
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = detailsProduct;
+                    setDetailsProduct(null);
+                    handleOpenDemoModal(target);
+                  }}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-white font-bold text-xs shadow-xs hover:opacity-95 transition-all hover:scale-[1.01] active:scale-[0.98] cursor-pointer"
+                  style={{ backgroundColor: detailsProduct.accentColor || "#2563eb" }}
+                >
+                  <span>Request Live Demo Access</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
               </div>
-            )}
 
-            {/* Modal Bottom Actions */}
-            <div className="pt-4 border-t border-slate-100 flex items-center justify-between gap-3">
-              <button
-                type="button"
-                onClick={() => setDetailsProduct(null)}
-                className="px-4 py-2 text-xs font-semibold text-slate-500 hover:text-slate-800 transition"
-              >
-                Close
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const target = detailsProduct;
-                  setDetailsProduct(null);
-                  handleOpenDemoModal(target);
-                }}
-                className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs transition-colors shadow-xs cursor-pointer"
-              >
-                <span>Request Live Demo Access</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
             </div>
+
           </div>
         </div>
       )}

@@ -61,8 +61,8 @@
 
 html {
   background: var(--page-bg);
-  scroll-behavior: smooth;
   scroll-padding-top: 96px;
+  -webkit-overflow-scrolling: touch;
 }
 
 body {
@@ -72,6 +72,36 @@ body {
   background: var(--page-bg);
   color: var(--ink);
   font-family: var(--font-body), Arial, Helvetica, sans-serif;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Hardware accelerated smooth scrolling for modal and containers */
+.modal-scroll-container {
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  scroll-behavior: smooth;
+}
+
+/* Custom subtle scrollbar & smooth scrolling container */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.4);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.6);
 }
 
 * {

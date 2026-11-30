@@ -93,7 +93,12 @@ function parseInitDbScript(rawContent: string): { schemaSql: string; seedSql: st
       .filter((s) => s.length > 0);
 
     for (const stmt of statements) {
-      const upper = stmt.toUpperCase();
+      // Strip SQL line comments (-- ...) and block comments (/* ... */) when inspecting statement type
+      const cleanStmt = stmt
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/--.*$/gm, "")
+        .trim();
+      const upper = cleanStmt.toUpperCase();
 
       // Check if statement is a Schema DDL statement
       if (
@@ -102,6 +107,9 @@ function parseInitDbScript(rawContent: string): { schemaSql: string; seedSql: st
         upper.startsWith("CREATE TYPE") ||
         upper.startsWith("CREATE INDEX") ||
         upper.startsWith("CREATE SEQUENCE") ||
+        upper.startsWith("CREATE OR REPLACE") ||
+        upper.startsWith("CREATE FUNCTION") ||
+        upper.startsWith("CREATE TRIGGER") ||
         upper.startsWith("ALTER TABLE") ||
         upper.startsWith("DROP TABLE")
       ) {
