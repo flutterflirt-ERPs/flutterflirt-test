@@ -636,6 +636,18 @@ const submitDemoRequest = async (req, res) => {
               placeholders.push(`$${idx++}`);
             }
 
+            // Ensure serial sequence for users.id is synced (prevents duplicate key error after explicit-ID seeds)
+            try {
+              const seqCheck = await productDbPool.query(`SELECT pg_get_serial_sequence('users', 'id') AS seq`);
+              const seqName = seqCheck.rows[0]?.seq;
+              if (seqName) {
+                await productDbPool.query(
+                  `SELECT setval($1, GREATEST(COALESCE((SELECT MAX(id) FROM users), 0), 1), (SELECT COUNT(*) > 0 FROM users))`,
+                  [seqName]
+                );
+              }
+            } catch (_) {}
+
             const insertSql = `INSERT INTO users (${insertCols.join(', ')}) VALUES (${placeholders.join(', ')}) RETURNING id`;
             const userInsertRes = await productDbPool.query(insertSql, insertVals);
             targetUserId = userInsertRes.rows[0].id;
@@ -1127,26 +1139,69 @@ const getAllDemoSessions = async (req, res) => {
               }
             }
 
-            // D. FMCG & Enterprise App Activity Check (orders, sales, collections, outlets, claims created by or during user session)
-            if (!hasLoggedIn) {
-              const activityTables = ['orders', 'sales_orders', 'collections', 'delivery_trips', 'purchase_orders'];
-              for (const actTbl of activityTables) {
-                if (targetTables.includes(actTbl)) {
-                  try {
-                    const actRes = await targetPool.query(
-                      `SELECT created_at FROM "${actTbl}" 
-                       WHERE created_at > (SELECT created_at FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1)
-                       ORDER BY created_at DESC LIMIT 1`,
-                      [row.work_email]
-                    );
-                    if (actRes.rows.length > 0 && actRes.rows[0].created_at) {
-                      hasLoggedIn = true;
-                      loginTimestamp = new Date(actRes.rows[0].created_at);
-                      break;
+            // D. Dynamic & Schema-Agnostic Activity / Session Detection (works for any new project automatically)
+            if (!hasLoggedIn && targetTables.includes('users')) {
+              try {
+                const userRowRes = await targetPool.query(
+                  `SELECT id, created_at FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1`,
+                  [row.work_email]
+                );
+                const targetUser = userRowRes.rows[0];
+
+                if (targetUser) {
+                  // 1. Auto-discover any table in public schema with a user-attribution column + created_at
+                  const attrColsRes = await targetPool.query(`
+                    SELECT table_name,
+                           MAX(CASE WHEN column_name IN ('user_id', 'created_by', 'actor_id', 'updated_by') THEN column_name END) AS user_col,
+                           MAX(CASE WHEN column_name = 'created_at' THEN 'created_at' END) AS ts_col
+                    FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name NOT IN ('users', 'demo_users', 'memberships', 'organizations', 'companies', 'settings')
+                    GROUP BY table_name
+                    HAVING MAX(CASE WHEN column_name IN ('user_id', 'created_by', 'actor_id', 'updated_by') THEN column_name END) IS NOT NULL
+                       AND MAX(CASE WHEN column_name = 'created_at' THEN 'created_at' END) IS NOT NULL
+                  `);
+
+                  for (const tblInfo of attrColsRes.rows) {
+                    try {
+                      const actRes = await targetPool.query(
+                        `SELECT created_at FROM "${tblInfo.table_name}"
+                         WHERE "${tblInfo.user_col}"::text = $1::text
+                           AND created_at >= $2
+                         ORDER BY created_at ASC LIMIT 1`,
+                        [String(targetUser.id), targetUser.created_at]
+                      );
+                      if (actRes.rows.length > 0 && actRes.rows[0].created_at) {
+                        hasLoggedIn = true;
+                        loginTimestamp = new Date(actRes.rows[0].created_at);
+                        break;
+                      }
+                    } catch (_) {}
+                  }
+
+                  // 2. Fallback: check common operational tables without user_id attribution
+                  if (!hasLoggedIn) {
+                    const fallbackTables = [
+                      'orders', 'sales_orders', 'collections', 'delivery_trips', 'purchase_orders',
+                      'inspections', 'ncrs', 'capas', 'lots', 'employees', 'leave_requests', 'punches', 'regularizations',
+                    ];
+                    for (const actTbl of fallbackTables) {
+                      if (!targetTables.includes(actTbl)) continue;
+                      try {
+                        const actRes = await targetPool.query(
+                          `SELECT created_at FROM "${actTbl}" WHERE created_at > $1 ORDER BY created_at DESC LIMIT 1`,
+                          [targetUser.created_at]
+                        );
+                        if (actRes.rows.length > 0 && actRes.rows[0].created_at) {
+                          hasLoggedIn = true;
+                          loginTimestamp = new Date(actRes.rows[0].created_at);
+                          break;
+                        }
+                      } catch (_) {}
                     }
-                  } catch (_) {}
+                  }
                 }
-              }
+              } catch (_) {}
             }
 
             // E. Fallback: pg_stat_statements query tracker (covers ChainPilot, LedgerPilot, etc.)
@@ -1526,22 +1581,52 @@ const checkAndExpireSessions = async () => {
             const projectDbPool = new Pool({
               connectionString: row.demo_db_url,
               connectionTimeoutMillis: 5000,
+              ssl: { rejectUnauthorized: false },
             });
 
-            // Delete or deactivate from 'users' table
-            await projectDbPool.query(
-              `DELETE FROM users WHERE LOWER(email) = LOWER($1)`,
-              [row.work_email]
-            );
+            // 2a. Remove memberships if table exists, then delete user; fallback to hard-locking if FK-referenced
+            try {
+              await projectDbPool.query(
+                `DELETE FROM memberships WHERE user_id IN (SELECT id FROM users WHERE LOWER(email) = LOWER($1))`,
+                [row.work_email]
+              );
+            } catch (_) {}
 
-            // Also delete from 'demo_users' table if exists
-            await projectDbPool.query(
-              `DELETE FROM demo_users WHERE LOWER(email) = LOWER($1)`,
-              [row.work_email]
-            );
+            try {
+              await projectDbPool.query(
+                `DELETE FROM users WHERE LOWER(email) = LOWER($1)`,
+                [row.work_email]
+              );
+            } catch (delErr) {
+              // If FK constraint prevents DELETE, lock password and deactivate user so login is impossible
+              const uColsRes = await projectDbPool.query(
+                `SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users'`
+              );
+              const uCols = uColsRes.rows.map(c => c.column_name.toLowerCase());
+              const updates = [];
+              if (uCols.includes('active')) updates.push(`active = false`);
+              if (uCols.includes('status')) updates.push(`status = 'expired'`);
+              if (uCols.includes('password_hash')) updates.push(`password_hash = 'EXPIRED_DEMO_LOCKED'`);
+              if (uCols.includes('password')) updates.push(`password = 'EXPIRED_DEMO_LOCKED'`);
+              if (updates.length > 0) {
+                await projectDbPool.query(
+                  `UPDATE users SET ${updates.join(', ')} WHERE LOWER(email) = LOWER($1)`,
+                  [row.work_email]
+                );
+              }
+              console.warn(`[Expiry Scheduler] Locked user ${row.work_email} (FK prevented delete: ${delErr.message})`);
+            }
+
+            // 2b. Also delete from 'demo_users' table if exists
+            try {
+              await projectDbPool.query(
+                `DELETE FROM demo_users WHERE LOWER(email) = LOWER($1)`,
+                [row.work_email]
+              );
+            } catch (_) {}
 
             await projectDbPool.end();
-            console.log(`[Expiry Scheduler] Successfully purged credentials for ${row.work_email} from target demo DB.`);
+            console.log(`[Expiry Scheduler] Successfully purged/locked credentials for ${row.work_email} from target demo DB.`);
           } catch (cleanErr) {
             console.warn(`[Expiry Scheduler] Error cleaning project demo DB for ${row.work_email}:`, cleanErr.message);
           }

@@ -1,9 +1,69 @@
 const { query } = require('../config/db');
 const { Pool } = require('pg');
 const cron = require('node-cron');
+const nodemailer = require('nodemailer');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+
+const mailTransporter = nodemailer.createTransport({
+  host: process.env.SMTP_HOST || 'smtp.office365.com',
+  port: parseInt(process.env.SMTP_PORT, 10) || 587,
+  secure: false,
+  auth: {
+    user: process.env.SMTP_USER,
+    pass: process.env.SMTP_PASS,
+  },
+  tls: {
+    ciphers: 'SSLv3',
+    rejectUnauthorized: false,
+  },
+});
+
+const sendCronFailureEmail = async ({ productId, title, runType, errorDetail, failedAt }) => {
+  if (!process.env.SMTP_USER || !process.env.SMTP_PASS) {
+    console.warn('[Cron Alert Mail] Skipped: SMTP_USER or SMTP_PASS not configured.');
+    return;
+  }
+  const recipient = process.env.CRON_ALERT_EMAIL || process.env.SMTP_USER;
+  const timestamp = (failedAt || new Date()).toISOString();
+
+  try {
+    await mailTransporter.sendMail({
+      from: process.env.SMTP_FROM || `"FlutterFlirt Monitor" <${process.env.SMTP_USER}>`,
+      to: recipient,
+      subject: `[ALERT] Cron Job Failed: ${title} (${runType})`,
+      text: `Cron Job Failure Alert\n\nProject: ${title} (${productId})\nRun Type: ${runType}\nFailed At: ${timestamp}\nReason: ${errorDetail}\n\nPlease inspect the Product Management -> Cron History modal in the FlutterFlirt Admin Panel.`,
+      html: `
+        <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;background:#f8fafc;padding:28px 16px;color:#0f172a;">
+          <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #fecdd3;border-radius:16px;overflow:hidden;box-shadow:0 4px 18px rgba(15,23,42,0.06);">
+            <div style="background:#e11d48;color:#ffffff;padding:18px 24px;">
+              <h2 style="margin:0;font-size:17px;font-weight:700;">Cron Job Execution Failed</h2>
+              <p style="margin:4px 0 0;font-size:12px;opacity:0.9;">FlutterFlirt Automated Seed &amp; Sandbox Monitor</p>
+            </div>
+            <div style="padding:22px 24px;font-size:13px;line-height:1.6;">
+              <p style="margin:0 0 14px;">A scheduled database reset / seed cron job failed for the following project:</p>
+              <table style="width:100%;border-collapse:collapse;margin-bottom:16px;font-size:12px;">
+                <tr><td style="padding:6px 0;color:#64748b;width:110px;">Project</td><td style="padding:6px 0;font-weight:700;color:#0f172a;">${title}</td></tr>
+                <tr><td style="padding:6px 0;color:#64748b;">Run Type</td><td style="padding:6px 0;font-weight:600;text-transform:uppercase;">${runType}</td></tr>
+                <tr><td style="padding:6px 0;color:#64748b;">Failed At</td><td style="padding:6px 0;">${timestamp}</td></tr>
+              </table>
+              <div style="background:#fff1f2;border:1px solid #fecdd3;border-radius:10px;padding:12px 14px;color:#9f1239;font-family:Consolas,monospace;font-size:12px;word-break:break-word;">
+                ${String(errorDetail || 'Unknown error').replace(/</g, '&lt;').replace(/>/g, '&gt;')}
+              </div>
+              <p style="margin:16px 0 0;font-size:12px;color:#64748b;">
+                Open the <strong>FlutterFlirt Admin Panel &rarr; Product Management</strong> to inspect full logs and re-trigger the seed.
+              </p>
+            </div>
+          </div>
+        </div>
+      `,
+    });
+    console.log(`[Cron Alert Mail] Failure notification sent to ${recipient} for "${title}".`);
+  } catch (mailErr) {
+    console.error('[Cron Alert Mail Error]:', mailErr.message);
+  }
+};
 
 // Directory for storing uploaded seed files (Safe for Vercel Serverless /tmp or local storage)
 const SEED_STORAGE_DIR = process.env.VERCEL
@@ -19,6 +79,102 @@ try {
 }
 
 let activeCronTask = null;
+
+// Safely split SQL into statements while respecting strings ('...'), dollar-quotes ($$...$$), and comments (-- / /* */)
+const splitSqlStatements = (sql) => {
+  const stmts = [];
+  let current = '';
+  let inSingle = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+  let dollarTag = null;
+
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i];
+    const next = sql[i + 1];
+
+    if (inLineComment) {
+      current += ch;
+      if (ch === '\n') inLineComment = false;
+      continue;
+    }
+
+    if (inBlockComment) {
+      current += ch;
+      if (ch === '*' && next === '/') {
+        current += '/';
+        i++;
+        inBlockComment = false;
+      }
+      continue;
+    }
+
+    if (dollarTag) {
+      if (sql.startsWith(dollarTag, i)) {
+        current += dollarTag;
+        i += dollarTag.length - 1;
+        dollarTag = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+
+    if (inSingle) {
+      current += ch;
+      if (ch === "'" && next === "'") {
+        current += "'";
+        i++;
+      } else if (ch === "'") {
+        inSingle = false;
+      }
+      continue;
+    }
+
+    if (ch === '-' && next === '-') {
+      inLineComment = true;
+      current += '--';
+      i++;
+      continue;
+    }
+
+    if (ch === '/' && next === '*') {
+      inBlockComment = true;
+      current += '/*';
+      i++;
+      continue;
+    }
+
+    if (ch === "'") {
+      inSingle = true;
+      current += ch;
+      continue;
+    }
+
+    if (ch === '$') {
+      const m = sql.slice(i).match(/^\$([a-zA-Z_][a-zA-Z0-9_]*)?\$/);
+      if (m) {
+        dollarTag = m[0];
+        current += dollarTag;
+        i += dollarTag.length - 1;
+        continue;
+      }
+    }
+
+    if (ch === ';') {
+      if (current.trim()) stmts.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+
+  if (current.trim()) stmts.push(current.trim());
+  return stmts;
+};
+
+const stripLeadingSqlComments = (stmt) =>
+  stmt.replace(/^(?:\s*(?:--[^\n]*\n?|\/\*[\s\S]*?\*\/))+/g, '').trim();
 
 // Ensure database table for seed config & run logs
 const ensureSeedTables = async () => {
@@ -151,6 +307,11 @@ const runSeedForProduct = async (productId, runType = 'manual') => {
       // Extract target tables mentioned in INSERT INTO statements
       const insertTableMatches = Array.from(trimmedCode.matchAll(/INSERT\s+INTO\s+(?:["`]?\w+["`]?\.)?["`]?(\w+)["`]?/gi))
         .map(m => m[1].toLowerCase());
+
+      // Also include organizations if seed uses create_business(...) helper (e.g. Cashpilot)
+      if (/create_business\s*\(/i.test(trimmedCode)) {
+        insertTableMatches.push('organizations');
+      }
       
       // Crucial: preserve existing users! Never wipe/delete/truncate the users or demo_users table
       const tablesToClean = Array.from(new Set(insertTableMatches)).filter(
@@ -207,12 +368,12 @@ const runSeedForProduct = async (productId, runType = 'manual') => {
 
       if (hasUsersTable) {
         // Safe user insertion: only apply ON CONFLICT if the user statement does not already have an ON CONFLICT clause
-        // Split SQL by statements safely to avoid greedy matching across subsequent tables (like companies, beats, etc.)
-        const stmts = executableSql.split(/;\s*(?=(?:[^']*'[^']*')*[^']*$)/);
+        const stmts = splitSqlStatements(executableSql);
         const transformedStmts = stmts.map(stmt => {
           const trimmed = stmt.trim();
-          if (/^INSERT\s+INTO\s+(?:["`]?\w+["`]?\.)?["`]?users["`]?/i.test(trimmed)) {
-            if (!/ON\s+CONFLICT/i.test(trimmed)) {
+          const withoutComments = stripLeadingSqlComments(trimmed);
+          if (/^INSERT\s+INTO\s+(?:["`]?\w+["`]?\.)?["`]?users["`]?/i.test(withoutComments)) {
+            if (!/ON\s+CONFLICT/i.test(withoutComments)) {
               return `${trimmed} ON CONFLICT (email) DO NOTHING`;
             }
           }
@@ -257,6 +418,12 @@ const runSeedForProduct = async (productId, runType = 'manual') => {
         JSON,
         RegExp,
         Promise,
+        process: {
+          env: {
+            ADMIN_EMAIL: process.env.ADMIN_EMAIL || 'admin@gmail.com',
+            ADMIN_PASSWORD: process.env.ADMIN_PASSWORD || 'admin123',
+          },
+        },
         require: (mod) => {
           if (mod === 'pg') return { Pool };
           if (mod === 'crypto') return require('crypto');
@@ -269,14 +436,32 @@ const runSeedForProduct = async (productId, runType = 'manual') => {
 
       const scriptContext = vm.createContext(sandbox);
 
+      // Normalize ES Module syntax (import/export) so initDB.js / seed.ts-style scripts run seamlessly
+      let normalizedJs = codeToRun
+        // Strip local db imports since query, pool, and db are already provided in sandbox
+        .replace(/^\s*import\s+[\s\S]*?from\s+['"][^'"]*db[^'"]*['"];?\s*$/gm, '')
+        // Convert default imports (e.g., import bcrypt from 'bcryptjs';) to CommonJS require
+        .replace(/^\s*import\s+(\w+)\s+from\s+(['"][^'"]+['"]);?\s*$/gm, 'const $1 = require($2);')
+        // Convert namespace imports (e.g., import * as crypto from 'crypto';)
+        .replace(/^\s*import\s+\*\s+as\s+(\w+)\s+from\s+(['"][^'"]+['"]);?\s*$/gm, 'const $1 = require($2);')
+        // Strip remaining export keywords
+        .replace(/^\s*export\s+default\s+/gm, '')
+        .replace(/^\s*export\s+(?=(?:async\s+)?function|const|let|var)/gm, '');
+
       // Wrap in an async execution wrapper so top-level awaits or exported functions run cleanly
       const wrappedCode = `
         (async () => {
-          ${codeToRun}
+          ${normalizedJs}
           if (typeof module.exports === 'function') {
             await module.exports({ pool, query, db });
           } else if (typeof module.exports?.seed === 'function') {
             await module.exports.seed({ pool, query, db });
+          } else if (typeof module.exports?.initDB === 'function') {
+            await module.exports.initDB({ pool, query, db });
+          } else if (typeof initDB === 'function') {
+            await initDB({ pool, query, db });
+          } else if (typeof seed === 'function') {
+            await seed({ pool, query, db });
           }
         })()
       `;
@@ -287,6 +472,25 @@ const runSeedForProduct = async (productId, runType = 'manual') => {
       });
 
       await script.runInContext(scriptContext);
+    }
+
+    // Re-sync all serial/identity sequences after seed in case explicit IDs were inserted
+    try {
+      const seqCols = await targetPool.query(`
+        SELECT table_name, column_name,
+               pg_get_serial_sequence(quote_ident(table_schema) || '.' || quote_ident(table_name), column_name) AS seq_name
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND pg_get_serial_sequence(quote_ident(table_schema) || '.' || quote_ident(table_name), column_name) IS NOT NULL
+      `);
+      for (const r of seqCols.rows) {
+        await targetPool.query(
+          `SELECT setval($1, GREATEST(COALESCE((SELECT MAX(${r.column_name}) FROM ${r.table_name}), 0), 1), (SELECT COUNT(*) > 0 FROM ${r.table_name}))`,
+          [r.seq_name]
+        );
+      }
+    } catch (seqErr) {
+      console.warn('[Seed Sequence Sync Warning]:', seqErr.message);
     }
 
     appendLog('Seed execution completed successfully.');
@@ -334,6 +538,16 @@ const runSeedForProduct = async (productId, runType = 'manual') => {
       [productId, runType, finalLog, duration]
     );
 
+    if (runType === 'scheduled') {
+      await sendCronFailureEmail({
+        productId,
+        title,
+        runType,
+        errorDetail,
+        failedAt: new Date(),
+      });
+    }
+
     const enrichedErr = new Error(errorDetail);
     enrichedErr.originalError = err;
     throw enrichedErr;
@@ -380,8 +594,21 @@ const startSeedScheduler = () => {
         }
 
         console.log(`[Seed Cron Trigger] Triggering scheduled seed for product ${row.product_id} at ${currentTimeStr}`);
-        runSeedForProduct(row.product_id, 'scheduled').catch(err => {
+        runSeedForProduct(row.product_id, 'scheduled').catch(async (err) => {
           console.error(`[Seed Cron Error for ${row.product_id}]:`, err.message);
+          if (!err.originalError) {
+            await query(
+              `UPDATE product_seed_configs SET last_run_at = NOW(), last_status = 'error', last_log = $1, updated_at = NOW() WHERE product_id = $2`,
+              [`[${new Date().toISOString()}] Execution Failed: ${err.message}`, row.product_id]
+            ).catch(() => {});
+            await sendCronFailureEmail({
+              productId: row.product_id,
+              title: `Product ${row.product_id}`,
+              runType: 'scheduled',
+              errorDetail: err.message,
+              failedAt: new Date(),
+            });
+          }
         });
       }
     } catch (err) {
@@ -586,6 +813,19 @@ const handleVercelCronSeed = async (req, res) => {
         results.push({ productId: row.product_id, status: 'success', durationMs: out.duration });
       } catch (err) {
         console.error(`[Vercel Cron Error for ${row.product_id}]:`, err.message);
+        if (!err.originalError) {
+          await query(
+            `UPDATE product_seed_configs SET last_run_at = NOW(), last_status = 'error', last_log = $1, updated_at = NOW() WHERE product_id = $2`,
+            [`[${new Date().toISOString()}] Execution Failed: ${err.message}`, row.product_id]
+          ).catch(() => {});
+          await sendCronFailureEmail({
+            productId: row.product_id,
+            title: `Product ${row.product_id}`,
+            runType: 'scheduled',
+            errorDetail: err.message,
+            failedAt: new Date(),
+          });
+        }
         results.push({ productId: row.product_id, status: 'error', error: err.message });
       }
     }
@@ -597,7 +837,98 @@ const handleVercelCronSeed = async (req, res) => {
     });
   } catch (error) {
     console.error('handleVercelCronSeed global error:', error);
+    await sendCronFailureEmail({
+      productId: 'GLOBAL',
+      title: 'Global Vercel Cron Runner',
+      runType: 'scheduled',
+      errorDetail: error.message,
+      failedAt: new Date(),
+    });
     return res.status(500).json({ message: 'Cron execution failure: ' + error.message });
+  }
+};
+
+// GET /api/admin/cron-alerts
+// Returns all failed or expired/missed daily cron jobs with their reasons
+const getCronAlerts = async (req, res) => {
+  try {
+    await ensureSeedTables();
+
+    const rowsRes = await query(`
+      SELECT
+        c.product_id,
+        p.title AS product_title,
+        p.badge AS product_badge,
+        p.status AS product_status,
+        c.cron_time,
+        c.is_enabled,
+        c.last_run_at,
+        c.last_status,
+        c.last_log,
+        c.created_at AS config_created_at
+      FROM product_seed_configs c
+      JOIN saas_products p ON p.id = c.product_id
+      ORDER BY c.last_run_at DESC NULLS LAST, p.title ASC
+    `);
+
+    const nowMs = Date.now();
+    const STALE_THRESHOLD_MS = 26 * 60 * 60 * 1000; // 26 hours (missed daily window)
+    const alerts = [];
+
+    for (const row of rowsRes.rows) {
+      if (row.last_status === 'error') {
+        const logLines = String(row.last_log || '').split('\n').filter(Boolean);
+        const failLine = [...logLines].reverse().find((l) => l.includes('Execution Failed:')) || logLines[logLines.length - 1] || 'Cron execution failed.';
+        const reason = failLine.replace(/^\[[^\]]+\]\s*Execution Failed:\s*/i, '').trim();
+
+        alerts.push({
+          productId: row.product_id,
+          productTitle: row.product_title,
+          productBadge: row.product_badge,
+          alertType: 'failed',
+          cronTime: row.cron_time,
+          isEnabled: row.is_enabled,
+          lastRunAt: row.last_run_at,
+          reason,
+        });
+      } else if (row.is_enabled) {
+        const lastRunMs = row.last_run_at ? new Date(row.last_run_at).getTime() : null;
+        const createdMs = row.config_created_at ? new Date(row.config_created_at).getTime() : nowMs;
+
+        if (lastRunMs && nowMs - lastRunMs > STALE_THRESHOLD_MS) {
+          const hoursAgo = Math.floor((nowMs - lastRunMs) / (1000 * 60 * 60));
+          alerts.push({
+            productId: row.product_id,
+            productTitle: row.product_title,
+            productBadge: row.product_badge,
+            alertType: 'expired',
+            cronTime: row.cron_time,
+            isEnabled: row.is_enabled,
+            lastRunAt: row.last_run_at,
+            reason: `Daily cron expired / missed its schedule (last ran ${hoursAgo}h ago at ${new Date(lastRunMs).toLocaleString()})`,
+          });
+        } else if (!lastRunMs && nowMs - createdMs > STALE_THRESHOLD_MS) {
+          alerts.push({
+            productId: row.product_id,
+            productTitle: row.product_title,
+            productBadge: row.product_badge,
+            alertType: 'expired',
+            cronTime: row.cron_time,
+            isEnabled: row.is_enabled,
+            lastRunAt: null,
+            reason: `Scheduled cron (${row.cron_time}) has never executed since setup over 24h ago.`,
+          });
+        }
+      }
+    }
+
+    return res.status(200).json({
+      count: alerts.length,
+      alerts,
+    });
+  } catch (error) {
+    console.error('getCronAlerts error:', error);
+    return res.status(500).json({ message: 'Failed to load cron alerts', error: error.message });
   }
 };
 
@@ -608,4 +939,5 @@ module.exports = {
   startSeedScheduler,
   runSeedForProduct,
   handleVercelCronSeed,
+  getCronAlerts,
 };

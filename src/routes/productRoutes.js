@@ -25,6 +25,7 @@ router.patch('/admin/products/:id', authMiddleware, productController.updateProd
 router.delete('/admin/products/:id', authMiddleware, productController.deleteProduct);
 
 // Admin routes: Daily Seed Script Management & Nightly Cron Trigger
+router.get('/admin/cron-alerts', authMiddleware, seedManagerController.getCronAlerts);
 router.get('/admin/products/:productId/seed-config', authMiddleware, seedManagerController.getSeedConfig);
 router.post(
   '/admin/products/:productId/seed-config',
