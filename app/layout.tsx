@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { Bigshot_One, Allura, Manrope, Geist } from "next/font/google";
 import "./globals.css";
 import WhatsAppWidget from "@/components/WhatsAppWidget";
-import BizboxPopup from "@/components/BizboxPopup";
+import WhatsNewBadge from "@/components/WhatsNewBadge";
 import ScrollToTop from "@/components/ScrollToTop";
 import { cn } from "@/lib/utils";
 
@@ -136,7 +136,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         />
         <ScrollToTop />
         {children}
-        <BizboxPopup />
+        <WhatsNewBadge />
         <WhatsAppWidget />
       </body>
     </html>

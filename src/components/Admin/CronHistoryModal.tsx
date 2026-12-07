@@ -13,7 +13,9 @@ import {
   Terminal,
   Database,
   ChevronDown,
-  ChevronUp
+  ChevronUp,
+  Copy,
+  Check
 } from "lucide-react";
 
 export interface SeedLogItem {
@@ -60,11 +62,24 @@ export const CronHistoryModal: React.FC<CronHistoryModalProps> = ({
   isTriggering,
 }) => {
   const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
+  const [copiedLogId, setCopiedLogId] = useState<string | null>(null);
 
   if (!isOpen || !product) return null;
 
   const toggleExpand = (id: string) => {
     setExpandedLogId(prev => (prev === id ? null : id));
+  };
+
+  const handleCopyLog = async (e: React.MouseEvent, logId: string, details?: string) => {
+    e.stopPropagation();
+    if (!details) return;
+    try {
+      await navigator.clipboard.writeText(details);
+      setCopiedLogId(logId);
+      setTimeout(() => {
+        setCopiedLogId(prev => (prev === logId ? null : prev));
+      }, 2000);
+    } catch (_) {}
   };
 
   const totalRuns = logs.length;
@@ -231,6 +246,24 @@ export const CronHistoryModal: React.FC<CronHistoryModalProps> = ({
                     </div>
 
                     <div className="flex items-center gap-2">
+                      {log.details && (
+                        <button
+                          type="button"
+                          onClick={(e) => handleCopyLog(e, log.id, log.details)}
+                          title="Copy Logs"
+                          className={`p-1.5 rounded-lg border text-[11px] font-semibold transition cursor-pointer flex items-center gap-1 ${
+                            copiedLogId === log.id
+                              ? "border-emerald-200 bg-emerald-50 text-emerald-600"
+                              : "border-slate-200 bg-white text-slate-400 hover:text-slate-700 hover:bg-slate-50"
+                          }`}
+                        >
+                          {copiedLogId === log.id ? (
+                            <Check className="w-3.5 h-3.5" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      )}
                       <span className="text-[11px] font-medium text-slate-400 flex items-center gap-1">
                         {isExpanded ? "Hide Logs" : "View Logs"}
                         {isExpanded ? (
@@ -249,7 +282,31 @@ export const CronHistoryModal: React.FC<CronHistoryModalProps> = ({
                         <span className="flex items-center gap-1.5">
                           <Terminal className="w-3 h-3 text-emerald-400" /> Output Console
                         </span>
-                        <span>Log ID: {log.id.slice(0, 8)}...</span>
+                        <div className="flex items-center gap-2.5">
+                          <span>Log ID: {log.id.slice(0, 8)}...</span>
+                          <button
+                            type="button"
+                            onClick={(e) => handleCopyLog(e, log.id, log.details)}
+                            title="Copy Console Logs"
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-sans font-semibold transition cursor-pointer ${
+                              copiedLogId === log.id
+                                ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                                : "border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white"
+                            }`}
+                          >
+                            {copiedLogId === log.id ? (
+                              <>
+                                <Check className="w-3 h-3" />
+                                <span>Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                <span>Copy</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
                       </div>
                       <pre className="p-3 rounded-xl bg-slate-950 text-slate-200 font-mono text-[11px] overflow-x-auto max-h-60 leading-relaxed border border-slate-800 whitespace-pre-wrap">
                         {log.details}

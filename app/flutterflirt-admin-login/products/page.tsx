@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { AppSidebar } from "@/components/Sidebar";
@@ -8,6 +8,7 @@ import { PopupToast } from "@/components/ui/dialog-popup";
 import { VisualSeedModal } from "@/components/Admin/VisualSeedModal";
 import { SeedDataViewerModal } from "@/components/Admin/SeedDataViewerModal";
 import { CronHistoryModal } from "@/components/Admin/CronHistoryModal";
+import { CronAlertsBell, CronAlertItem } from "@/components/Admin/CronAlertsBell";
 import {
   Boxes,
   Plus,
@@ -66,19 +67,31 @@ interface SaaSProduct {
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000";
 
 // Helper: Smart Parser to extract Schema DDL and Seed Data from initDb.js or .sql file
-function parseInitDbScript(rawContent: string): { schemaSql: string; seedSql: string; totalTables: number; totalInserts: number } {
+function parseInitDbScript(rawContent: string): { schemaSql: string; seedSql: string; totalTables: number; totalInserts: number; isJsScript?: boolean } {
   let schemaParts: string[] = [];
   let seedParts: string[] = [];
 
   // 1. Extract raw SQL blocks from JavaScript files (e.g. client.query(`...`))
   // Handles template literals `...`, single-quoted, and double-quoted strings inside query(...)
   const queryBlocks: string[] = [];
-  const jsQueryRegex = /(?:client|pool|db)\.query\s*\(\s*`([\s\S]*?)`\s*(?:,\s*\[[\s\S]*?\])?\s*\)/gi;
+  const jsQueryRegex = /(?:(?:client|pool|db)\.)?query\s*\(\s*`([\s\S]*?)`\s*(?:,\s*\[[\s\S]*?\])?\s*\)/gi;
   let match;
   while ((match = jsQueryRegex.exec(rawContent)) !== null) {
     if (match[1] && match[1].trim()) {
       queryBlocks.push(match[1].trim());
     }
+  }
+
+  // If this is a JS/TS script that uses parameterized queries ($1, $2) or template interpolation (${...}),
+  // keep the original JS script intact instead of stripping out broken $1 SQL placeholders.
+  if (queryBlocks.length > 0 && (/\$\d+/.test(queryBlocks.join("\n")) || /\$\{/.test(queryBlocks.join("\n")))) {
+    return {
+      schemaSql: "",
+      seedSql: rawContent,
+      totalTables: (rawContent.match(/CREATE\s+TABLE/gi) || []).length,
+      totalInserts: (rawContent.match(/INSERT\s+INTO/gi) || []).length,
+      isJsScript: true,
+    };
   }
 
   // If no JS query calls found, treat the entire content as raw SQL
@@ -236,6 +249,15 @@ export default function ProductManagementPage() {
   const [historyLogs, setHistoryLogs] = useState<any[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [isTriggeringHistorySeed, setIsTriggeringHistorySeed] = useState(false);
+  const [cronAlertsMap, setCronAlertsMap] = useState<Record<string, CronAlertItem>>({});
+
+  const handleCronAlertsLoaded = useCallback((alerts: CronAlertItem[]) => {
+    const map: Record<string, CronAlertItem> = {};
+    for (const a of alerts) {
+      map[a.productId] = a;
+    }
+    setCronAlertsMap(map);
+  }, []);
 
   const loadProducts = async (authToken: string) => {
     try {
@@ -786,6 +808,15 @@ export default function ProductManagementPage() {
                 />
               </div>
 
+              <CronAlertsBell
+                align="right"
+                onAlertsLoaded={handleCronAlertsLoaded}
+                onSelectProduct={(productId) => {
+                  const found = products.find((p) => p.id === productId);
+                  if (found) handleOpenCronHistory(found);
+                }}
+              />
+
               <button
                 onClick={handleOpenAdd}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-[#2563eb] px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-[#1d4ed8] shrink-0 cursor-pointer"
@@ -873,7 +904,12 @@ export default function ProductManagementPage() {
           ) : viewMode === "card" ? (
             <div className="pb-8">
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-6">
-                {filteredProducts.map((prod) => (
+                {filteredProducts.map((prod) => {
+                  const cronAlert = cronAlertsMap[prod.id];
+                  const isCronFailed = cronAlert?.alertType === "failed";
+                  const isCronExpired = cronAlert?.alertType === "expired";
+
+                  return (
                   <div
                     key={prod.id}
                     className="group relative flex flex-col justify-between rounded-[24px] border border-[#cbe0fb] bg-white p-6 shadow-[0_12px_40px_rgba(20,50,90,0.05)] transition-all hover:border-[#2563eb]/40 h-[360px]"
@@ -1003,10 +1039,13 @@ export default function ProductManagementPage() {
                         <button
                           type="button"
                           onClick={() => handleOpenCronHistory(prod)}
-                          className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-slate-800 hover:bg-slate-100 hover:border-slate-300 transition shadow-xs cursor-pointer"
-                          title="Track Cron Job & Seed Reset History"
+                          className="relative p-1.5 rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-slate-800 hover:bg-slate-100 hover:border-slate-300 transition shadow-xs cursor-pointer"
+                          title={cronAlert ? `${isCronFailed ? "Cron Failed" : "Cron Expired"}: ${cronAlert.reason}` : "Track Cron Job & Seed Reset History"}
                         >
                           <History className="w-3.5 h-3.5" />
+                          {cronAlert && (
+                            <span className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-rose-500 ring-2 ring-white" />
+                          )}
                         </button>
                         <button
                           onClick={() => handleOpenEdit(prod)}
@@ -1025,7 +1064,8 @@ export default function ProductManagementPage() {
                       </div>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           ) : (
@@ -1043,7 +1083,12 @@ export default function ProductManagementPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#e5effb] text-xs">
-                    {filteredProducts.map((prod) => (
+                    {filteredProducts.map((prod) => {
+                      const cronAlert = cronAlertsMap[prod.id];
+                      const isCronFailed = cronAlert?.alertType === "failed";
+                      const isCronExpired = cronAlert?.alertType === "expired";
+
+                      return (
                       <tr key={prod.id} className="hover:bg-[#f8fbff]/70 transition-colors">
                         <td className="py-4 px-6">
                           <div className="flex items-center gap-3">
@@ -1149,10 +1194,13 @@ export default function ProductManagementPage() {
                             <button
                               type="button"
                               onClick={() => handleOpenCronHistory(prod)}
-                              className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-slate-800 hover:bg-slate-100 hover:border-slate-300 transition shadow-xs cursor-pointer"
-                              title="Track Cron Job & Seed Reset History"
+                              className="relative p-1.5 rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-slate-800 hover:bg-slate-100 hover:border-slate-300 transition shadow-xs cursor-pointer"
+                              title={cronAlert ? `${isCronFailed ? "Cron Failed" : "Cron Expired"}: ${cronAlert.reason}` : "Track Cron Job & Seed Reset History"}
                             >
                               <History className="w-3.5 h-3.5" />
+                              {cronAlert && (
+                                <span className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-rose-500 ring-2 ring-white" />
+                              )}
                             </button>
                             <button
                               onClick={() => handleOpenEdit(prod)}
@@ -1171,7 +1219,8 @@ export default function ProductManagementPage() {
                           </div>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1804,7 +1853,14 @@ export default function ProductManagementPage() {
                                     const content = (ev.target?.result as string) || "";
                                     const result = parseInitDbScript(content);
 
-                                    if (!result.schemaSql && !result.seedSql) {
+                                    if (result.isJsScript) {
+                                      setModalSchemaCode("");
+                                      setModalSeedCode(result.seedSql);
+                                      setInitDbExtractMsg({
+                                        type: "success",
+                                        text: `Parameterized JS/TS init script detected (${result.totalTables} tables, ${result.totalInserts} inserts) — kept intact as executable Seed Script!`,
+                                      });
+                                    } else if (!result.schemaSql && !result.seedSql) {
                                       setInitDbExtractMsg({
                                         type: "error",
                                         text: "Could not find any CREATE TABLE or INSERT INTO statements in the uploaded file.",

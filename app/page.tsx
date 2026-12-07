@@ -1,6 +1,7 @@
 import Navbar from "@/components/Navbar";
 import type { Metadata } from "next";
 import Hero from "@/components/Hero";
+import LaunchHeroBanners from "@/components/LaunchHeroBanners";
 import Stats from "@/components/Stats";
 import Services from "@/components/Services";
 import FAQ from "@/components/FAQ";
@@ -20,6 +21,7 @@ export default function Home() {
       <Navbar />
       <main>
         <Hero />
+        <LaunchHeroBanners />
         <Stats />
         <Services />
         <Testimonials />

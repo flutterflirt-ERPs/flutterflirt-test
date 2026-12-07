@@ -14,6 +14,7 @@ import {
     PanelLeftClose,
     PanelLeftOpen
 } from "lucide-react";
+import { useEffect, useState } from "react";
 import {
     Sidebar,
     SidebarContent,
@@ -84,10 +85,39 @@ const navSections: NavSection[] = [
 
 ];
 
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000";
+
 export function AppSidebar() {
     const pathname = usePathname();
     const router = useRouter();
     const { toggleSidebar, state, isMobile, openMobile } = useSidebar();
+    const [hasCronAlerts, setHasCronAlerts] = useState(false);
+
+    useEffect(() => {
+        const token = typeof window !== "undefined" ? sessionStorage.getItem("flutterflirt_admin_token") : null;
+        if (!token) return;
+
+        let active = true;
+        const checkAlerts = async () => {
+            try {
+                const res = await fetch(`${API_URL}/api/admin/cron-alerts`, {
+                    headers: { Authorization: `Bearer ${token}` },
+                });
+                if (!res.ok) return;
+                const data = await res.json();
+                if (active) {
+                    setHasCronAlerts(Array.isArray(data.alerts) && data.alerts.length > 0);
+                }
+            } catch (_) {}
+        };
+
+        checkAlerts();
+        const interval = setInterval(checkAlerts, 60000);
+        return () => {
+            active = false;
+            clearInterval(interval);
+        };
+    }, []);
 
     const isCollapsed = isMobile ? !openMobile : state === "collapsed";
 
@@ -158,11 +188,16 @@ export function AppSidebar() {
                                                         <item.icon className={`h-4 w-4 shrink-0 ${isActive ? "text-[#2563eb]" : "text-[#8ba2bd]"}`} />
                                                         <span>{item.title}</span>
                                                     </div>
-                                                    {item.badge && (
+                                                    {item.url === "/flutterflirt-admin-login/products" && hasCronAlerts ? (
+                                                        <span
+                                                            className="h-2 w-2 rounded-full bg-rose-500 ring-2 ring-rose-100 shrink-0"
+                                                            title="Cron job alert on one or more products"
+                                                        />
+                                                    ) : item.badge ? (
                                                         <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-blue-100 text-blue-700">
                                                             {item.badge}
                                                         </span>
-                                                    )}
+                                                    ) : null}
                                                 </SidebarMenuButton>
                                             </SidebarMenuItem>
                                         );
